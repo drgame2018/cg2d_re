@@ -247,12 +247,8 @@ int MainLoop(session::ClientSession& initialSession)
         return 0;
     }
     host.Sessions().front().initialized = true;
-    std::uint64_t startupGroup = 0;
-    while (FindNextAutoLoginSessionIndex(startupGroup)) {
-        const auto createdId = CreateClientSession();
-        if (createdId == 0) break; // 既有新增入口已报告失败；未交付的参数不消费、不自动重试。
-        ConsumeAutoLoginCommandLine(host.FindSession(createdId)->Connection(), startupGroup);
-    }
+    // 传统单窗口分支：一次启动只保有一个会话窗口，多开交给外部多次启动。
+    // 原按 /uu1.. 组新建进程内会话的逻辑已移除；组号 1..N 的自动登录参数不再被消费。
     RefreshSessionWindow();
 
     LiveResolution resolution;

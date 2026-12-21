@@ -1,8 +1,13 @@
 /.idea
 /build
+/build-single
 /doc
 /plan
 __pycache__
 tmp/
 AGENTS.md
-
+run/
+run2/
+logs/
+systemlog.txt
+screenshot/

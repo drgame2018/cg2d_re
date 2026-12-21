@@ -7,17 +7,12 @@ struct SDL_Renderer;
 
 namespace cg::platform {
 
-// 窗口外框包含标题；输入、呈现和截图使用同一客户区内游戏矩形。
+// 客户区即游戏区域；系统标题栏与边框由 Windows 绘制。
 UINT SessionGameDpi(HWND window) noexcept;
 SIZE SessionGameSize(UINT windowDpi) noexcept;
 bool ResizeSessionGameArea(HWND window, const RECT& bounds) noexcept;
 void AdjustSessionWindowRect(RECT& rectangle, UINT dpi) noexcept;
 RECT SessionGameRect(HWND window) noexcept;
-// 只在标题缓存失效时调用；目标纹理由呈现器持有，坐标为外框像素。
-std::uint64_t SessionCaptionRevision() noexcept;
-struct SessionCaptionAssets; // 呈现器独占的可见标签和图标纹理；仅在平台实现中展开。
-bool DrawSessionCaption(HWND window, SDL_Renderer* renderer, SessionCaptionAssets*& assets);
-void ReleaseSessionCaptionAssets(SessionCaptionAssets* assets) noexcept;
 bool HandleSessionWindowMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam, LRESULT& result);
 
 // 接受已初始化且未关闭会话的激活请求；true仅表示入队，实际切换在帧边界进行。

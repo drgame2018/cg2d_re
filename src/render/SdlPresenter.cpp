@@ -107,11 +107,6 @@ struct SdlPresenter::Impl {
         if (displayTemp) SDL_DestroyTexture(std::exchange(displayTemp, nullptr));
         if (displayBack) SDL_DestroyTexture(std::exchange(displayBack, nullptr));
     }
-    SDL_Texture* caption = nullptr;
-    platform::SessionCaptionAssets* captionAssets = nullptr; // 标题字形和图标子纹理与本设备同寿命。
-    std::uint64_t captionRevision = 0;
-    int captionWidth = 0;
-    int captionHeight = 0;
     bool cpuModified = true;
     bool gpuModified = false;
     bool gpuDrawing = false;
@@ -266,13 +261,11 @@ struct SdlPresenter::Impl {
         if (watchingEvents) {
             SDL_RemoveEventWatch(ObserveRenderEvent, this);
         }
-        platform::ReleaseSessionCaptionAssets(captionAssets);
         if (previousCompleted) SDL_DestroyTexture(previousCompleted);
         if (previousBack) SDL_DestroyTexture(previousBack);
         if (previousUpload) SDL_DestroyTexture(previousUpload);
         anime4K.reset();
         if (uiLayer) SDL_DestroyTexture(uiLayer);
-        if (caption) SDL_DestroyTexture(caption);
         if (completedGame) SDL_DestroyTexture(completedGame);
         if (displayTemp) SDL_DestroyTexture(displayTemp);
         if (displayBack) SDL_DestroyTexture(displayBack);
@@ -601,49 +594,21 @@ bool SdlPresenter::RepaintWindow() noexcept
     };
     SDL_Texture* gameTexture = state.backTarget;
     SDL_FRect destination {};
-    SDL_FRect title {};
     if (state.completedGame) {
         const RECT game = platform::SessionGameRect(state.nativeWindow);
         if (IsRectEmpty(&game)) return Fail(L"RepaintWindow", L"无法取得有效的游戏区域。");
-        const int width = game.right + game.left; // 左右边框等宽。
-        const int height = game.top;
-        if (state.captionWidth != width || state.captionHeight != height) {
-            if (state.caption) SDL_DestroyTexture(std::exchange(state.caption, nullptr));
-            state.caption = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, width, height);
-            if (!state.caption || !SDL_SetTextureBlendMode(state.caption, SDL_BLENDMODE_NONE)
-                || !SDL_SetTextureScaleMode(state.caption, SDL_SCALEMODE_NEAREST)) return fail(L"Create window caption");
-            state.captionWidth = width;
-            state.captionHeight = height;
-            state.captionRevision = 0;
-        }
-        const auto revision = platform::SessionCaptionRevision();
-        if (state.captionRevision != revision) {
-            if (!SDL_SetRenderTarget(renderer, state.caption)
-                || !SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE)) return fail(L"Select window caption");
-            try {
-                if (!platform::DrawSessionCaption(state.nativeWindow, renderer, state.captionAssets)) {
-                    state.resourcesLost.store(true, std::memory_order_relaxed);
-                    return Fail(L"Draw window caption", L"窗口标题绘制或字体、图标上传失败。");
-                }
-            } catch (const std::bad_alloc&) {
-                return Fail(L"Draw window caption", L"分配标题文本失败。");
-            }
-            state.captionRevision = revision;
-        }
         gameTexture = state.completedGame;
         destination = {float(game.left), float(game.top), float(game.right - game.left), float(game.bottom - game.top)};
         const bool enlarge = gameTexture->w < game.right - game.left || gameTexture->h < game.bottom - game.top;
         if (!SDL_SetTextureScaleMode(gameTexture, enlarge ? SDL_SCALEMODE_PIXELART : SDL_SCALEMODE_NEAREST)) {
             return fail(L"Set completed frame sampling");
         }
-        title = {0, 0, float(width), float(height)};
     }
-    // 清屏颜色即三侧边框，标题与游戏分别输出，不向游戏截图或任一会话加入标题像素。
+    // 客户区即游戏画面；系统标题栏与边框由 Windows 绘制，不参与合成。
     if (!SDL_SetRenderTarget(renderer, nullptr)
-        || !SDL_SetRenderDrawColor(renderer, 74, 78, 82, 255)
+        || !SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255)
         || !SDL_RenderClear(renderer)
         || !SDL_RenderTexture(renderer, gameTexture, nullptr, state.completedGame ? &destination : nullptr)
-        || (state.caption && !SDL_RenderTexture(renderer, state.caption, nullptr, &title))
         || !SDL_RenderPresent(renderer)) {
         return fail(L"Present window composition");
     }
