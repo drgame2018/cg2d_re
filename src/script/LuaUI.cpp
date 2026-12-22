@@ -2658,6 +2658,203 @@ LuaFunction(WinMgr_nrDecodeString) {
     return 1;
 }
 
+/* ===== moli-port stage1：moli.exe 私有 WinMgr 接口骨架 =====
+   规格来源：H:\client\luaUI 的实际调用链，逐项对照见 docs/moli-复刻对照表.md。
+   stage1 的合同只有三条：接口存在、参数容错、不抛错、返回安全默认值。
+   真实行为（寻路探测、任务面板、战斗指令、边栏对话框等）在 stage2 逐项接通。 */
+namespace moli_port {
+
+struct SessionState {
+    bool autoBattle = false;
+    std::unordered_map<std::string, int> settings;
+};
+
+// 会话级暂存：stage1 只保存开关与设置值，不持有窗口/句柄资源。
+static std::unordered_map<session::ClientSession*, SessionState>& States() {
+    static std::unordered_map<session::ClientSession*, SessionState> states;
+    return states;
+}
+
+static SessionState& StateOf(lua_State* L) { return States()[&GetLuaConnection(L).Owner()]; }
+
+// 侧边栏对话框回调集合；stage2 由 sidebar 协议触发派发。
+static std::vector<std::shared_ptr<LuaEventRegistration>>& SidebarDialogOptions() {
+    static std::vector<std::shared_ptr<LuaEventRegistration>> options;
+    return options;
+}
+
+// 任务攻略寻路探测：moli 返回「直线/可达」判定布尔，lua 只在 == true 时采用备选路径。
+LuaFunction(WinMgr_probeQuestPath) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// 任务面板：SetQuestPanel(state, floor, routeFloor, title, details, canRoute) / SetQuestPanel(0, 0, floor)
+LuaFunction(WinMgr_setQuestPanel) {
+    (void)L;
+    return 0;
+}
+
+LuaFunction(WinMgr_invalidateQuestPanelCatalog) {
+    (void)L;
+    return 0;
+}
+
+// 背包/装备预览：OpenInventory(x, y, equipment, image[, version]) 返回是否成功打开。
+LuaFunction(WinMgr_openInventory) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// 游戏内设置项：GameSetting(key) 读，GameSetting(key, value) 写。
+LuaFunction(WinMgr_gameSetting) {
+    const char* key = luaL_checkstring(L, 1);
+    auto& settings = StateOf(L).settings;
+    if (lua_gettop(L) >= 2 && lua_isnumber(L, 2)) {
+        const int value = static_cast<int>(lua_tointeger(L, 2));
+        settings[key] = value;
+        lua_pushinteger(L, value);
+        return 1;
+    }
+    const auto it = settings.find(key);
+    if (it != settings.end()) { lua_pushinteger(L, it->second); return 1; }
+    // renderMode 缺省为 1，其余键缺省 0，避免 lua 侧把 nil 当比较对象。
+    lua_pushinteger(L, std::string_view(key) == "renderMode" ? 1 : 0);
+    return 1;
+}
+
+// 输入框是否处于编辑态：战斗设置用它屏蔽热键。
+LuaFunction(WinMgr_isInputActive) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// NPC 接近点：moli 返回可站立的相邻格，stage1 原样返回目标格。
+LuaFunction(WinMgr_findNpcApproach) {
+    const int x = static_cast<int>(lua_tointeger(L, 1));
+    const int y = static_cast<int>(lua_tointeger(L, 2));
+    lua_pushinteger(L, x);
+    lua_pushinteger(L, y);
+    return 2;
+}
+
+// 自动战斗：AutoBattleControl('get'|'toggle'|'set', value|'custom')
+LuaFunction(WinMgr_autoBattleControl) {
+    const std::string_view action(luaL_checkstring(L, 1));
+    auto& state = StateOf(L).autoBattle;
+    if (action == "get") {
+        lua_pushinteger(L, state ? 1 : 0);
+        return 1;
+    }
+    if (action == "toggle") {
+        state = !state;
+        lua_pushboolean(L, state);
+        return 1;
+    }
+    if (action == "set") {
+        state = lua_toboolean(L, 2) != 0;
+        lua_pushboolean(L, state);
+        return 1;
+    }
+    // 'custom'：moli 表示「改用自定义策略」，返回是否切换成功。
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// 战斗指令：BattleCommand('attack'|'repeat'|'town'|'server'|...) 返回是否执行成功。
+LuaFunction(WinMgr_battleCommand) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+LuaFunction(WinMgr_closeSidebarDialog) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// 侧边栏对话框打开回调：返回事件句柄，供 lua 侧 ownEvent 持有。
+LuaFunction(WinMgr_onSidebarDialog) {
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    auto event = LuaRefEvent(L, 1);
+    event->owner = GetLuaConnection(L).Owner().Lua().state;
+    SidebarDialogOptions().push_back(event);
+    PushEventHandle(L, event);
+    return 1;
+}
+
+LuaFunction(WinMgr_toggleExternalChat) {
+    (void)L;
+    return 0;
+}
+
+LuaFunction(WinMgr_toggleTeleportWindow) {
+    (void)L;
+    return 0;
+}
+
+// 物理按键是否按下：直接查本会话的按键状态，与 OnKeyPress 同一数据源。
+LuaFunction(WinMgr_isKeyDown) {
+    const int vk = static_cast<int>(luaL_checkinteger(L, 1));
+    if (vk < 0 || vk > 255) {
+        lua_pushboolean(L, false);
+        return 1;
+    }
+    const int state = static_cast<int>(platform::ReadSessionKeyState(GetLuaConnection(L).Owner(), vk));
+    lua_pushboolean(L, (state & KEY_DOWN) != 0);
+    return 1;
+}
+
+// 佣兵装备悬停：返回 slot, page；stage1 无悬停锁定。
+LuaFunction(WinMgr_mercenaryEquipmentHover) {
+    (void)L;
+    return 0;
+}
+
+LuaFunction(WinMgr_setOverheadTitle) {
+    (void)L;
+    return 0;
+}
+
+// 任务 NPC 标记：SetQuestNpcMarker(state, floor, x, y, image)，SetQuestNpcMarker(0) 清除。
+LuaFunction(WinMgr_setQuestNpcMarker) {
+    (void)L;
+    return 0;
+}
+
+// 任务目标选择标记：SetQuestSelectionMarker(state[, x, y, npc, kind])。
+LuaFunction(WinMgr_setQuestSelectionMarker) {
+    (void)L;
+    return 0;
+}
+
+// 路点式自动寻路：AutoCopilotVia(x, y, waypoints)，与 AutoCopilot 的区别是整段路点队列。
+LuaFunction(WinMgr_autoCopilotVia) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+LuaFunction(WinMgr_openForumTopic) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+LuaFunction(WinMgr_openQuestGuide) {
+    lua_pushboolean(L, false);
+    return 1;
+}
+
+// luaUI 用 WinMgr.GetTime() 与本程序全局 GetTime 同义，这里直接转发。
+LuaFunction(WinMgr_getTime) {
+    lua_getglobal(L, "GetTime");
+    if (lua_isfunction(L, -1) && lua_pcall(L, 0, 1, 0) == 0) {
+        return 1;
+    }
+    lua_pushinteger(L, static_cast<lua_Integer>(platform::ReadTickCount64() / 1000));
+    return 1;
+}
+
+} // namespace moli_port
+
 void RegWinMgr(lua_State* L) {
 
     lua_newtable(L);
@@ -2721,6 +2918,51 @@ void RegWinMgr(lua_State* L) {
     lua_setfield(L, -2, "NrEncodeString");
     lua_pushcfunction(L, SafeLuaCall<WinMgr_nrDecodeString>);
     lua_setfield(L, -2, "NrDecodeString");
+    // moli-port stage1：moli.exe 私有接口，顺序与 docs/moli-复刻对照表.md 一致。
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_probeQuestPath>);
+    lua_setfield(L, -2, "ProbeQuestPath");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_setQuestPanel>);
+    lua_setfield(L, -2, "SetQuestPanel");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_invalidateQuestPanelCatalog>);
+    lua_setfield(L, -2, "InvalidateQuestPanelCatalog");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_openInventory>);
+    lua_setfield(L, -2, "OpenInventory");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_gameSetting>);
+    lua_setfield(L, -2, "GameSetting");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_isInputActive>);
+    lua_setfield(L, -2, "IsInputActive");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_findNpcApproach>);
+    lua_setfield(L, -2, "FindNpcApproach");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_autoBattleControl>);
+    lua_setfield(L, -2, "AutoBattleControl");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_battleCommand>);
+    lua_setfield(L, -2, "BattleCommand");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_closeSidebarDialog>);
+    lua_setfield(L, -2, "CloseSidebarDialog");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_onSidebarDialog>);
+    lua_setfield(L, -2, "OnSidebarDialog");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_toggleExternalChat>);
+    lua_setfield(L, -2, "ToggleExternalChat");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_toggleTeleportWindow>);
+    lua_setfield(L, -2, "ToggleTeleportWindow");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_isKeyDown>);
+    lua_setfield(L, -2, "IsKeyDown");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_mercenaryEquipmentHover>);
+    lua_setfield(L, -2, "MercenaryEquipmentHover");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_setOverheadTitle>);
+    lua_setfield(L, -2, "SetOverheadTitle");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_setQuestNpcMarker>);
+    lua_setfield(L, -2, "SetQuestNpcMarker");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_setQuestSelectionMarker>);
+    lua_setfield(L, -2, "SetQuestSelectionMarker");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_autoCopilotVia>);
+    lua_setfield(L, -2, "AutoCopilotVia");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_openForumTopic>);
+    lua_setfield(L, -2, "OpenForumTopic");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_openQuestGuide>);
+    lua_setfield(L, -2, "OpenQuestGuide");
+    lua_pushcfunction(L, SafeLuaCall<moli_port::WinMgr_getTime>);
+    lua_setfield(L, -2, "GetTime");
     lua_setglobal(L, "WinMgr");
 
 }
