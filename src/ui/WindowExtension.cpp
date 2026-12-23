@@ -3,6 +3,7 @@
 #include "cg/script/LuaRuntime.hpp"
 #include "cg/session/ClientSession.hpp"
 #include <utility>
+#include <cstdio>
 
 namespace cg::ui {
 using namespace component_detail;
@@ -198,6 +199,10 @@ void WindowRuntime_UpdateScene(session::ClientSession& session)
     auto& frame = session.UiFrame();
     const int scene = session.WorldScene().sceneType, state = session.WorldScene().sceneState;
     if (scene != frame.lastScene || state != frame.lastSceneState) {
+        if (std::FILE* const log = std::fopen("Log\\lua_ui.log", "a")) {
+            std::fprintf(log, "[scene-dirty] %d,%d -> %d,%d\n", frame.lastScene, frame.lastSceneState, scene, state);
+            std::fclose(log);
+        }
         frame.lastScene = scene;
         frame.lastSceneState = state;
         script::LuaProcessWinMgrSceneStateChanged(session, scene, state);

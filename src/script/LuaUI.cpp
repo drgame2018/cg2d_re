@@ -20,6 +20,9 @@
 #include <iterator>
 #include <ranges>
 #include <unordered_map>
+#include <cstdarg>
+#include <cstdio>
+#include <ctime>
 #include <utility>
 #include <variant>
 #include <cstring>
@@ -33,6 +36,23 @@ void startCopilot(session::ClientSession& session, int x, int y);
 void stopCopilot(session::ClientSession& session);
 int getAutoCopliotState(session::ClientSession& session);
 std::vector<std::pair<int, int> > getAutoCopliotRoute(session::ClientSession& session);
+
+// 取证：Lua UI 摆窗与场景事件全部记到 Log\lua_ui.log，
+// 用来定位「登出再进入后游戏内功能面板/拓展栏不出来」。
+static void LuaUiTrace(const char* const format, ...) noexcept
+{
+    std::FILE* const file = std::fopen("Log\\lua_ui.log", "a");
+    if (file == nullptr) return;
+    const std::time_t stamp = std::time(nullptr);
+    std::tm local {};
+    localtime_s(&local, &stamp);
+    std::fprintf(file, "[%02d:%02d:%02d] ", local.tm_hour, local.tm_min, local.tm_sec);
+    std::va_list arguments;
+    va_start(arguments, format);
+    std::vfprintf(file, format, arguments);
+    va_end(arguments);
+    std::fclose(file);
+}
 
 //std::vector<std::shared_ptr<UIWindowInstanceEx>> winList;
 
@@ -2041,6 +2061,9 @@ LuaFunction(WinMgr_newWindow) {
 
     auto& session = GetLuaConnection(L).Owner();
     auto existing = GetExtWindowById(session, id);
+    LuaUiTrace("[newwin] id=%d existing=%d x=%d y=%d w=%d h=%d\n", id, existing ? 1 : 0,
+               LuaGetIntField(L, 1, "x", 0), LuaGetIntField(L, 1, "y", 0),
+               LuaGetIntField(L, 1, "width", 0), LuaGetIntField(L, 1, "height", 0));
     if (existing) {
         auto view = LuaWindow(existing->window, L);
         auto* window = &view;
@@ -2208,6 +2231,7 @@ void LuaProcessWinMgrSessionActiveStateChange(session::ClientSession& session, b
 
 void LuaProcessWinMgrSceneStateChanged(session::ClientSession& session, int sceneType, int sceneState) {
     auto& options = WinMgrEventOptions(WinMgrEventType::SceneStateChanged);
+    LuaUiTrace("[scene] type=%d state=%d hooks=%zu\n", sceneType, sceneState, options.size());
     if (options.empty()) {
         return;
     }
@@ -2220,6 +2244,7 @@ void LuaProcessWinMgrSceneStateChanged(session::ClientSession& session, int scen
     const auto sessionId = owner->id;
 
     size_t count = options.size();
+    int invoked = 0;
     for (size_t i = 0; i < count; ++i) {
         auto event = options[i];
         if (!event || !event->active || event->callbackRef == LUA_REF_NONE
@@ -2235,11 +2260,15 @@ void LuaProcessWinMgrSceneStateChanged(session::ClientSession& session, int scen
             lua_pushinteger(L, sceneState);
             Push(L, sessionId);
             if (lua_pcall(L, 3, 0, 0) != 0) {
+                LuaUiTrace("[scene] callback error: %s\n", lua_tostring(L, -1));
                 m_log_iw(L"[LUA] call lua WinMgr.OnSceneStateChanged error: %hs\n", lua_tostring(L, -1));
+            } else {
+                ++invoked;
             }
         }
         lua_settop(L, top);
     }
+    LuaUiTrace("[scene] invoked=%d\n", invoked);
 }
 
 void LuaProcessWinMgrWindowFocusChanged(session::ClientSession& session, int focusWinId, int blurWinId) {

@@ -6,6 +6,7 @@
 #include "cg/audio/FileBgm.hpp"
 #include <luajit.h>
 #include <stdexcept>
+#include <cstdio>
 
 namespace cg::script {
 
@@ -47,6 +48,11 @@ static lua_State* CreateState(session::ClientSession& session)
 bool InitializeLua(session::ClientSession& session)
 {
     auto& runtime = session.Lua();
+    std::FILE* const log = std::fopen("Log\\lua_ui.log", "a");
+    if (log != nullptr) {
+        std::fprintf(log, "[lua] init lua state (hadState=%d)\n", runtime.state != nullptr ? 1 : 0);
+        std::fclose(log);
+    }
     if (runtime.state) { return true; }
     runtime.shuttingDown = false;
     LUAJIT_VERSION_SYM();
@@ -62,6 +68,13 @@ bool InitializeLua(session::ClientSession& session)
 void ShutdownLua(session::ClientSession& session)
 {
     auto& runtime = session.Lua();
+    {
+        std::FILE* const log = std::fopen("Log\\lua_ui.log", "a");
+        if (log != nullptr) {
+            std::fprintf(log, "[lua] shutdown lua state\n");
+            std::fclose(log);
+        }
+    }
     runtime.shuttingDown = true;
     audio::ShutdownFileBgm(session);
     yobi::ShutdownBattleEffects(session);
