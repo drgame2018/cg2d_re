@@ -278,10 +278,10 @@ static bool ApplyRequestedResolution(session::ClientSession& session)
     RelayoutAssistantWindow();
     // 让 Lua UI 重新按新客户区摆窗：立刻直发一次场景状态事件（不等下一帧的脏标记比较），
     // 拓展栏（高级功能）这类 x = CONST.Screen.Width - N 的窗口就会重算位置。
+    // 注意不要手写 UiFrame().lastScene/lastSceneState：那两个字段归 Lua 场景状态机所有，
+    // 从外面改写会让之后的登出/重登被判成「场景没变」，部分窗体重登后不再摆位甚至不显示。
     auto& worldScene = session.WorldScene();
     script::LuaProcessWinMgrSceneStateChanged(session, worldScene.sceneType, worldScene.sceneState);
-    session.UiFrame().lastScene = worldScene.sceneType;
-    session.UiFrame().lastSceneState = worldScene.sceneState;
     ResolutionLog("[resolution] %dx%d -> %dx%d scene=%d state=%d panel=%d\n",
                   previousWidth, previousHeight, width, height,
                   worldScene.sceneType, worldScene.sceneState,
@@ -303,19 +303,15 @@ int InitializeWindow(session::ClientSession& session)
     // 首次创建窗口时应用已解析的尺寸，重建窗口复用布局。
     static bool layoutInitialized = false;
     if (!layoutInitialized) {
-        // 登录器/命令行显式给了 /width:/height: 就以它为准并把选择记下来；
-        // 没给才回落到上次在游戏内「绘图设定」里选的分辨率。
+        // 启动尺寸只认登录器/命令行：给了 /width:/height: 就用它并记下这次选择；
+        // 没给则保持默认 640x480。data\resolution.cfg 只作记录，不再反过来改变启动行为
+        // （否则上次切到 960x720 会让之后每次登入登出都按大表面重建，明显变慢）。
         const bool fromCommandLine = std::wcsstr(gCommandLine.c_str(), L"/width:") != nullptr
             || std::wcsstr(gCommandLine.c_str(), L"/w:") != nullptr
             || std::wcsstr(gCommandLine.c_str(), L"/height:") != nullptr
             || std::wcsstr(gCommandLine.c_str(), L"/h:") != nullptr;
-        int savedWidth = 0;
-        int savedHeight = 0;
         if (fromCommandLine) {
             SaveResolutionPreference(gWindowWidth, gWindowHeight);
-        } else if (LoadResolutionPreference(savedWidth, savedHeight)) {
-            gWindowWidth = savedWidth;
-            gWindowHeight = savedHeight;
         }
         ResolutionLog("[resolution] start %dx%d fromCommandLine=%d\n",
                       gWindowWidth, gWindowHeight, fromCommandLine ? 1 : 0);
@@ -357,6 +353,8 @@ int InitializeWindow(session::ClientSession& session)
     ShowWindow(reinterpret_cast<HWND>(gLegacyWindow), gShowCommand);
     // DWM 阴影边距会让可见边框内缩，显示后再按可见边框对齐到 gStartX/gStartY。
     AlignVisibleFrameTo(reinterpret_cast<HWND>(gLegacyWindow), gStartX, gStartY);
+    // 重登（窗口被重建）后把工具面板恢复成关之前的样子：原来开着就自动再开出来。
+    RestorePanelWindowIfRequested();
     return UpdateWindow(reinterpret_cast<HWND>(gLegacyWindow));
 }
 

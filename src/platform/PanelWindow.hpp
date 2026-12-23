@@ -32,6 +32,9 @@ void RelayoutPanelWindow();
 // 销毁面板及其两个子窗。
 void DestroyPanelWindow() noexcept;
 
+// 会话重建后按关之前的状态恢复面板（原本关着就什么都不做）。
+void RestorePanelWindowIfRequested();
+
 // 拆开：把两个子窗还原成独立窗（不销毁），再只销毁面板容器。
 void DetachPanelWindow() noexcept;
 

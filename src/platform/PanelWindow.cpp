@@ -34,6 +34,9 @@ bool gDragging = false;
 // 聊天记录和瞬移记录都还在），宽度/高度/贴边方式与合并态完全一致。
 enum class Layout { Both, AssistantOnly, ChatOnly };
 Layout gLayout = Layout::Both;
+// 上次会话结束前面板是不是开着的；开着就记住那时的排布，重登/重开窗后自动恢复。
+bool gRestoreRequested = false;
+Layout gRestoreLayout = Layout::Both;
 int gPaintCount = 0;   // 取证：WM_PAINT 次数
 int gEraseCount = 0;   // 取证：WM_ERASEBKGND 次数
 
@@ -369,6 +372,9 @@ void EnsureClass()
 
 void CreatePanelWindow()
 {
+    // 句柄可能在上一次会话里随游戏窗一起被销毁（WM_NCDESTROY → ShutdownSessionWindow），
+    // 这里先验活，避免拿着失效句柄去 ShowWindow 变成「面板明明打开了却不显示」。
+    if (gPanel != nullptr && ::IsWindow(gPanel) == FALSE) gPanel = nullptr;
     if (gPanel != nullptr) {
         ShowWindow(gPanel, SW_SHOW);
         SetForegroundWindow(gPanel);
@@ -584,6 +590,9 @@ PanelLayout PanelLayoutMode() noexcept
 
 void DestroyPanelWindow() noexcept
 {
+    // 先记下「关之前面板是开着还是关着」，重登后按原样恢复。
+    const bool wasVisible = PanelWindowVisible();
+    const Layout previousLayout = gLayout;
     // 先拆子窗再销毁面板，避免子窗随父窗销毁时还持有面板句柄。
     gLayout = Layout::Both;   // 下次重建默认回到合并态
     DestroyExternalChatWindow();
@@ -592,6 +601,27 @@ void DestroyPanelWindow() noexcept
         DestroyWindow(gPanel);
         gPanel = nullptr;
     }
+    if (wasVisible) {
+        gRestoreRequested = true;
+        gRestoreLayout = previousLayout;
+    }
+}
+
+// 会话重建后把面板恢复成关之前的样子（原来关着就什么都不做）。
+void RestorePanelWindowIfRequested()
+{
+    if (!gRestoreRequested) return;
+    gRestoreRequested = false;
+    const Layout wanted = gRestoreLayout;
+    gRestoreLayout = Layout::Both;
+    if (gPanel != nullptr && ::IsWindow(gPanel) != FALSE) {
+        gLayout = wanted;
+        ApplyLayout(wanted);
+        ShowWindow(gPanel, SW_SHOW);
+        return;
+    }
+    gLayout = wanted;   // WM_CREATE 按这个排布
+    CreatePanelWindow();
 }
 
 // 拆开合并面板：先把两个子窗摘回独立窗（样式/位置都还原），再销毁面板容器。
