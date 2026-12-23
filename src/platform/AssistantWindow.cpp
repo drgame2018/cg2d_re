@@ -1,6 +1,7 @@
 #include "AssistantWindow.hpp"
 
 #include "cg/network/CgConnection.hpp"
+#include "PanelWindow.hpp"
 #include "cg/platform/LegacyWindow.hpp"
 #include "cg/platform/Startup.hpp"
 #include "cg/session/ClientHost.hpp"
@@ -1034,6 +1035,37 @@ void CreateAssistantWindow()
     UpdateWindow(gWindow);
 }
 
+// 作为工具面板的子窗创建：无标题栏，尺寸由面板排布决定。
+// 已经以独立窗存在时（用户先单独呼出了内挂窗）不销毁，直接改父窗并入面板，
+// 这样「单独呼出 → 再呼出外置聊天」会合并成一个面板，且窗口内容与状态不丢。
+void CreateAssistantWindowChild(void* const parentHandle)
+{
+    const HWND parent = static_cast<HWND>(parentHandle);
+    if (parent == nullptr) return;
+    EnsureClass();
+    if (gWindow != nullptr) {
+        if (GetParent(gWindow) == parent) return;
+        SetParent(gWindow, parent);
+        LONG style = GetWindowLongW(gWindow, GWL_STYLE);
+        style &= ~(WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
+        SetWindowLongW(gWindow, GWL_STYLE, style);
+        SetWindowPos(gWindow, nullptr, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        ShowWindow(gWindow, SW_SHOW);
+        return;
+    }
+    const UINT dpi = GetDpiForWindow(parent);
+    gDpi = dpi != 0 ? dpi : USER_DEFAULT_SCREEN_DPI;
+    gWindow = CreateWindowExW(0, kAssistantClass, kWindowTitleText,
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0,
+        MulDiv(kBaseWidth, gDpi, USER_DEFAULT_SCREEN_DPI),
+        MulDiv(kBaseHeight, gDpi, USER_DEFAULT_SCREEN_DPI),
+        parent, nullptr, reinterpret_cast<HINSTANCE>(gInstance), nullptr);
+    if (gWindow == nullptr) return;
+    ShowWindow(gWindow, SW_SHOW);
+}
+
 // 窗口节拍（WM_TIMER 50ms）：执行待处理瞬移、判回执、刷新当前位置。
 void UpdateAssistantWindow()
 {
@@ -1046,19 +1078,41 @@ void UpdateAssistantWindow()
 
 void RelayoutAssistantWindow();
 
-// 独立窗切换：没建就建，已显示就收起，收起后再点就还原（状态全部保留）。
+// 从合并面板里摘出来：拿掉 WS_CHILD、恢复独立窗边框，再贴回游戏画面右缘。
+void DetachAssistantWindowFromPanel() noexcept
+{
+    if (gWindow == nullptr) return;
+    const HWND parent = GetParent(gWindow);
+    if (parent == nullptr) return;
+    SetParent(gWindow, nullptr);
+    LONG style = GetWindowLongW(gWindow, GWL_STYLE);
+    style &= ~static_cast<LONG>(WS_CHILD | WS_CLIPCHILDREN);
+    style |= WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    SetWindowLongW(gWindow, GWL_STYLE, style);
+    SetWindowTextW(gWindow, kWindowTitleText);
+    SetWindowPos(gWindow, nullptr, 0, 0, 0, 0,
+        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    RelayoutAssistantWindow();
+}
+
+// 三态切换：面板没开就「只内挂」开出来；只有内挂则收起；只有聊天则合并；合并中则只留聊天。
 void ToggleAssistantWindow()
 {
-    if (gWindow == nullptr) {
-        CreateAssistantWindow();
+    if (PanelWindowNativeHandle() == nullptr || !PanelWindowVisible()) {
+        ShowPanelSingle(true);
         return;
     }
-    if (IsWindowVisible(gWindow) != FALSE) {
-        ShowWindow(gWindow, SW_HIDE);
+    switch (PanelLayoutMode()) {
+    case PanelLayout::AssistantOnly:   // 只有内挂且正显示 → 收起整个窗口
+        TogglePanelWindow();
+        return;
+    case PanelLayout::ChatOnly:        // 只有聊天 → 加上内挂（合并）
+        ShowPanelBoth();
+        return;
+    default:                           // 合并中 → 收起内挂这一块，只留聊天
+        ShowPanelSingle(false);
         return;
     }
-    ShowWindow(gWindow, SW_SHOW);
-    SetForegroundWindow(gWindow);
 }
 
 // 独立助手窗在分辨率切换后重新贴回游戏窗右侧。

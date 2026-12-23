@@ -7,18 +7,24 @@
 //  2. 消息来源仍是会话的 chatDisplay 环形表，不新增第二份协议状态；
 //  3. 发送复用原 0x0050C940（SendPlayerChatInput_50C940）的完整门禁；
 //  4. 隐藏游戏内聊天直接改 inputState 的两个标志，保证取消勾选能还原；
-//  5. 本分支为独立窗：不并入工具面板，刷新由窗口自带定时节拍驱动。
+//  5. 可与内挂窗合并进「工具面板」（功能在上、聊天在下），也可单独成窗。
 
 namespace cg::platform {
 
-// 创建并显示；已存在时只在显示/隐藏之间切换。
+// 创建并显示为独立窗（贴内挂窗/游戏画面右侧）。
 void CreateExternalChatWindow();
+
+// 作为工具面板的子窗创建（无标题栏，尺寸由面板排布决定）。
+void CreateExternalChatWindowChild(void* parentHandle);
 
 // 窗口自带的刷新节拍（WM_TIMER 内驱动）：同步聊天记录、处理待发送文本、更新标题与颜色。
 void UpdateExternalChatWindow();
 
-// 显示/隐藏切换；关闭按钮只隐藏，不销毁上下文。
+// 显示/隐藏切换；并在工具面板里参与“合并 / 只内挂 / 只聊天”三态。
 void ToggleExternalChatWindow();
+
+// 从合并面板里摘出来：恢复独立窗样式并贴回游戏画面右缘。
+void DetachExternalChatWindowFromPanel() noexcept;
 
 // 销毁窗口及缓存（退出时调用）。
 void DestroyExternalChatWindow() noexcept;

@@ -9,6 +9,7 @@
 #include "ExternalChatWindow.hpp"
 
 #include "AssistantWindow.hpp"
+#include "PanelWindow.hpp"
 #include "cg/input/Input.hpp"
 #include "cg/platform/LegacyWindow.hpp"
 #include "cg/platform/Startup.hpp"
@@ -836,6 +837,36 @@ void CreateExternalChatWindow()
     UpdateWindow(gChatWindow);
 }
 
+// 作为工具面板的子窗创建：不自绘标题栏、不自己定位，尺寸由面板排布决定。
+// 已经以独立窗存在时改父窗并入面板，保留聊天记录与输入状态。
+void CreateExternalChatWindowChild(void* const parentHandle)
+{
+    const HWND parent = static_cast<HWND>(parentHandle);
+    if (parent == nullptr) return;
+    EnsureClass();
+    if (gChatWindow != nullptr) {
+        if (GetParent(gChatWindow) == parent) return;
+        SetParent(gChatWindow, parent);
+        LONG style = GetWindowLongW(gChatWindow, GWL_STYLE);
+        style &= ~(WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN;
+        SetWindowLongW(gChatWindow, GWL_STYLE, style);
+        SetWindowPos(gChatWindow, nullptr, 0, 0, 0, 0,
+            SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+        ShowWindow(gChatWindow, SW_SHOW);
+        return;
+    }
+    const UINT dpi = GetDpiForWindow(parent);
+    gDpi = dpi != 0 ? dpi : USER_DEFAULT_SCREEN_DPI;
+    gChatWindow = CreateWindowExW(0, kChatWindowClass, L"游戏聊天",
+        WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN, 0, 0,
+        MulDiv(kBaseWidth, gDpi, USER_DEFAULT_SCREEN_DPI),
+        MulDiv(kBaseHeight, gDpi, USER_DEFAULT_SCREEN_DPI),
+        parent, nullptr, reinterpret_cast<HINSTANCE>(gInstance), nullptr);
+    if (gChatWindow == nullptr) return;
+    ShowWindow(gChatWindow, SW_SHOW);
+}
+
 void UpdateExternalChatWindow()
 {
     SyncMessages();
@@ -846,19 +877,41 @@ void UpdateExternalChatWindow()
 
 void RelayoutExternalChatWindow();
 
-// 独立窗切换：没建就建，已显示就收起，收起后再点还原（聊天记录与输入全部保留）。
+// 从合并面板里摘出来：拿掉 WS_CHILD、恢复独立窗边框，再贴回游戏画面右缘。
+void DetachExternalChatWindowFromPanel() noexcept
+{
+    if (gChatWindow == nullptr) return;
+    const HWND parent = GetParent(gChatWindow);
+    if (parent == nullptr) return;
+    SetParent(gChatWindow, nullptr);
+    LONG style = GetWindowLongW(gChatWindow, GWL_STYLE);
+    style &= ~static_cast<LONG>(WS_CHILD | WS_CLIPCHILDREN);
+    style |= WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
+    SetWindowLongW(gChatWindow, GWL_STYLE, style);
+    SetWindowTextW(gChatWindow, L"游戏聊天");
+    SetWindowPos(gChatWindow, nullptr, 0, 0, 0, 0,
+        SWP_FRAMECHANGED | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+    RelayoutExternalChatWindow();
+}
+
+// 三态切换：面板没开就「只聊天」开出来；只有聊天则收起；只有内挂则合并；合并中则只留内挂。
 void ToggleExternalChatWindow()
 {
-    if (gChatWindow == nullptr) {
-        CreateExternalChatWindow();
+    if (PanelWindowNativeHandle() == nullptr || !PanelWindowVisible()) {
+        ShowPanelSingle(false);
         return;
     }
-    if (IsWindowVisible(gChatWindow) != FALSE) {
-        ShowWindow(gChatWindow, SW_HIDE);
+    switch (PanelLayoutMode()) {
+    case PanelLayout::ChatOnly:        // 只有聊天且正显示 → 收起整个窗口
+        TogglePanelWindow();
+        return;
+    case PanelLayout::AssistantOnly:   // 只有内挂 → 加上聊天（合并）
+        ShowPanelBoth();
+        return;
+    default:                           // 合并中 → 收起聊天这一块，只留内挂
+        ShowPanelSingle(true);
         return;
     }
-    ShowWindow(gChatWindow, SW_SHOW);
-    SetForegroundWindow(gChatWindow);
 }
 
 // 独立外置聊天窗（不是面板子窗时）在分辨率切换后重新贴回游戏窗右侧。
