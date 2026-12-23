@@ -11,6 +11,7 @@
 #include "cg/audio/LegacyAudio.hpp"
 #include "../world/ChatHistory.hpp"
 #include "../world/WorldMapState.hpp"
+#include "../platform/AssistantWindow.hpp"
 #include <filesystem>
 #include <cmath>
 #include <algorithm>
@@ -2788,7 +2789,9 @@ LuaFunction(WinMgr_toggleExternalChat) {
 }
 
 LuaFunction(WinMgr_toggleTeleportWindow) {
+    // 本分支：内挂窗改回经典助手窗（瞬移/攻略/生产/技能/设置），由窗口自己维护状态。
     (void)L;
+    platform::ToggleAssistantWindow();
     return 0;
 }
 
