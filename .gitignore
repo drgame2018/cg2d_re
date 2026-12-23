@@ -12,3 +12,4 @@ logs/
 systemlog.txt
 screenshot/
 /build-moli
+*.bak-*
