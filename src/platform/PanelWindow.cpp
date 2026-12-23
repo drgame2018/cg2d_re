@@ -421,10 +421,12 @@ void EnsureClass()
 
 void CreatePanelWindow()
 {
+    PanelLife(L"create_enter", gLegacyWindow != 0 ? 1 : 0, static_cast<long>(gLayout));
     // 句柄可能在上一次会话里随游戏窗一起被销毁（WM_NCDESTROY → ShutdownSessionWindow），
     // 这里先验活，避免拿着失效句柄去 ShowWindow 变成「面板明明打开了却不显示」。
     if (gPanel != nullptr && ::IsWindow(gPanel) == FALSE) gPanel = nullptr;
     if (gPanel != nullptr) {
+        PanelLife(L"create_already");
         ShowWindow(gPanel, SW_SHOW);
         SetForegroundWindow(gPanel);
         return;
@@ -518,6 +520,7 @@ void CreatePanelWindow()
 
 void TogglePanelWindow()
 {
+    PanelLife(L"toggle_panel");
     if (gPanel == nullptr) {
         CreatePanelWindow();
         return;
@@ -602,6 +605,7 @@ void RelayoutPanelWindow()
 
 void ShowPanelSingle(const bool wantAssistant)
 {
+    PanelLife(L"show_single", wantAssistant ? 1 : 0, gPanel != nullptr ? 1 : 0);
     const Layout wanted = wantAssistant ? Layout::AssistantOnly : Layout::ChatOnly;
     if (gPanel == nullptr) {
         gLayout = wanted;   // WM_CREATE 按这个排布
@@ -615,6 +619,7 @@ void ShowPanelSingle(const bool wantAssistant)
 
 void ShowPanelBoth()
 {
+    PanelLife(L"show_both", gPanel != nullptr ? 1 : 0);
     if (gPanel == nullptr) {
         gLayout = Layout::Both;
         CreatePanelWindow();
@@ -700,6 +705,11 @@ bool PanelWindowVisible() noexcept
 void* PanelWindowNativeHandle() noexcept
 {
     return gPanel != nullptr ? static_cast<void*>(gPanel) : nullptr;
+}
+
+void PanelTrace(const wchar_t* const tag, const long a, const long b) noexcept
+{
+    PanelLife(tag, a, b);
 }
 
 } // namespace cg::platform

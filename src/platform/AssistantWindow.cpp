@@ -1098,6 +1098,7 @@ void DetachAssistantWindowFromPanel() noexcept
 // 三态切换：面板没开就「只内挂」开出来；只有内挂则收起；只有聊天则合并；合并中则只留聊天。
 void ToggleAssistantWindow()
 {
+    PanelTrace(L"toggle_assistant");
     if (PanelWindowNativeHandle() == nullptr || !PanelWindowVisible()) {
         ShowPanelSingle(true);
         return;

@@ -44,4 +44,7 @@ void DetachPanelWindow() noexcept;
 // 原生句柄（void* 承载 HWND）。
 [[nodiscard]] void* PanelWindowNativeHandle() noexcept;
 
+// 取证：任何打开/关闭面板的入口都打一行到 panel_life.log（其它模块也可调用）。
+void PanelTrace(const wchar_t* tag, long a = 0, long b = 0) noexcept;
+
 } // namespace cg::platform

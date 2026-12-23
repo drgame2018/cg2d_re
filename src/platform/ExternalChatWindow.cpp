@@ -897,6 +897,7 @@ void DetachExternalChatWindowFromPanel() noexcept
 // 三态切换：面板没开就「只聊天」开出来；只有聊天则收起；只有内挂则合并；合并中则只留内挂。
 void ToggleExternalChatWindow()
 {
+    PanelTrace(L"toggle_chat");
     if (PanelWindowNativeHandle() == nullptr || !PanelWindowVisible()) {
         ShowPanelSingle(false);
         return;

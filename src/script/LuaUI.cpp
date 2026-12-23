@@ -13,6 +13,7 @@
 #include "../world/WorldMapState.hpp"
 #include "../platform/AssistantWindow.hpp"
 #include "../platform/ExternalChatWindow.hpp"
+#include "../platform/PanelWindow.hpp"
 #include <filesystem>
 #include <cmath>
 #include <algorithm>
@@ -2787,6 +2788,7 @@ LuaFunction(WinMgr_onSidebarDialog) {
 LuaFunction(WinMgr_toggleExternalChat) {
     // 本分支：外置聊天窗独立成窗（贴内挂窗右侧），聊天记录/发送/颜色/隐藏游戏内聊天全部保留。
     (void)L;
+    platform::PanelTrace(L"lua_toggle_chat");
     platform::ToggleExternalChatWindow();
     return 0;
 }
@@ -2794,6 +2796,7 @@ LuaFunction(WinMgr_toggleExternalChat) {
 LuaFunction(WinMgr_toggleTeleportWindow) {
     // 本分支：内挂窗改回经典助手窗（瞬移/攻略/生产/技能/设置），由窗口自己维护状态。
     (void)L;
+    platform::PanelTrace(L"lua_toggle_teleport");
     platform::ToggleAssistantWindow();
     return 0;
 }
