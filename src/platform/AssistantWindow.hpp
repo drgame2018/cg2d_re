@@ -18,6 +18,8 @@ void CreateAssistantWindowChild(void* parentHandle);
 // 窗口自带的刷新节拍（WM_TIMER 内驱动，不依赖主循环）。
 void UpdateAssistantWindow();
 
+void RelayoutAssistantWindow();
+
 // 显示/隐藏切换；并在工具面板里参与“合并 / 只内挂 / 只聊天”三态。
 void ToggleAssistantWindow();
 

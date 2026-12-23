@@ -20,6 +20,8 @@ void CreateExternalChatWindowChild(void* parentHandle);
 // 窗口自带的刷新节拍（WM_TIMER 内驱动）：同步聊天记录、处理待发送文本、更新标题与颜色。
 void UpdateExternalChatWindow();
 
+void RelayoutExternalChatWindow();
+
 // 显示/隐藏切换；并在工具面板里参与“合并 / 只内挂 / 只聊天”三态。
 void ToggleExternalChatWindow();
 

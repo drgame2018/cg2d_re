@@ -124,6 +124,20 @@ void InitializeSessionWindowLayout(session::ClientSession& session)
     }
 }
 
+// 分辨率切换后重排布局：原型默认坐标重算后，已打开的实例也要跟着走，
+// 否则实例仍停在旧客户区的坐标上（640x480 时右侧窗口会跑到屏幕外）。
+void ReapplyWindowLayout(session::ClientSession& session)
+{
+    InitializeWindowLayout(session);
+    auto& states = detail::WindowRuntime_States(session);
+    for (std::size_t index = 0; index < detail::kWindowCount; ++index) {
+        WindowInstance* const window = states[index].window;
+        if (window == nullptr) continue;
+        window->x = states[index].x;
+        window->y = states[index].y;
+    }
+}
+
 namespace detail {
 
 WindowPrototype& WindowRuntime_DialogPrototype(session::ClientSession& session)

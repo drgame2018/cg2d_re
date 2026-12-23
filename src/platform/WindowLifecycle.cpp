@@ -13,15 +13,44 @@
 #include "cg/render/SdlPresenter.hpp"
 #include "cg/session/ClientHost.hpp"
 #include "../world/BattleState.hpp"
+#include "../ui/WindowComponentHost.hpp"
+#include "../ui/WindowExtension.hpp"
+#include "cg/render/RendererResources.hpp"
 
 #include <Windows.h>
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cwchar>
 #include <deque>
 #include <iterator>
 #include <string>
+#include <utility>
 
 #include "cg/core/vm.h"
+
+// 分辨率切换后重排已打开窗口（实现在 ui/WindowPrototypes.cpp）。
+namespace cg::ui {
+void ReapplyWindowLayout(session::ClientSession& session);
+}
+
+// 直接派发场景状态事件（实现在 script/LuaUI.cpp），让 Lua 窗口按新客户区重算位置。
+namespace cg::script {
+void LuaProcessWinMgrSceneStateChanged(session::ClientSession& session, int type, int state);
+}
+
+// 分辨率切换诊断日志，落在工作目录 Log 下便于出问题后取证。
+static void ResolutionLog(const char* const format, ...)
+{
+    std::FILE* const file = std::fopen("Log\\resolution.log", "a");
+    if (file == nullptr) return;
+    std::va_list arguments;
+    va_start(arguments, format);
+    std::vfprintf(file, format, arguments);
+    va_end(arguments);
+    std::fclose(file);
+}
 
 namespace cg::platform {
 
@@ -127,6 +156,139 @@ static void AlignVisibleFrameTo(HWND window, const int x, const int y) noexcept
 
 static void ApplyWindowDpi(HWND window, UINT dpi, const RECT* suggested);
 
+// ── 绘图设定侧栏的三档分辨率与切换请求（照搬上一版实现）────────────────────
+namespace {
+
+// 顺序与翻页方向一致。
+struct GameResolution {
+    int width;
+    int height;
+};
+constexpr GameResolution kGameResolutions[3] {
+    {640, 480}, {800, 600}, {960, 720},
+};
+
+constexpr const wchar_t* kResolutionPreferencePath = L"data\\resolution.cfg";
+
+// 主循环消费的待切换请求；0 表示没有请求。绘制回调里只登记，不重建呈现器。
+int gPendingResolutionWidth = 0;
+int gPendingResolutionHeight = 0;
+
+int ResolutionIndexOf(const int width, const int height)
+{
+    for (int index = 0; index < 3; ++index) {
+        if (kGameResolutions[index].width == width && kGameResolutions[index].height == height) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+void SaveResolutionPreference(const int width, const int height)
+{
+    std::FILE* const stream = _wfopen(kResolutionPreferencePath, L"wb");
+    if (stream == nullptr) return;
+    std::fprintf(stream, "%d %d\n", width, height);
+    std::fclose(stream);
+}
+
+bool LoadResolutionPreference(int& width, int& height)
+{
+    std::FILE* const stream = _wfopen(kResolutionPreferencePath, L"rb");
+    if (stream == nullptr) return false;
+    int savedWidth = 0;
+    int savedHeight = 0;
+    const bool parsed = std::fscanf(stream, "%d %d", &savedWidth, &savedHeight) == 2;
+    std::fclose(stream);
+    if (!parsed || ResolutionIndexOf(savedWidth, savedHeight) < 0) return false;
+    width = savedWidth;
+    height = savedHeight;
+    return true;
+}
+
+// 当前分辨率档位；不在三档内时返回 -1。
+int CurrentGameResolutionIndex()
+{
+    return ResolutionIndexOf(gWindowWidth, gWindowHeight);
+}
+
+// 绘图设定侧栏箭头调用；实际切换在主循环开头执行，避免在绘制回调里重建呈现器。
+void RequestGameResolution(const int width, const int height)
+{
+    if (ResolutionIndexOf(width, height) < 0) return;
+    gPendingResolutionWidth = width;
+    gPendingResolutionHeight = height;
+}
+
+static bool ApplyRequestedResolution(session::ClientSession& session)
+{
+    const int width = std::exchange(gPendingResolutionWidth, 0);
+    const int height = std::exchange(gPendingResolutionHeight, 0);
+    if (width <= 0 || height <= 0) return false;
+    if (width == gWindowWidth && height == gWindowHeight) return true;
+    // 连点保护：重建呈现器很重，350ms 内重复请求直接丢弃，避免半帧重建留下白屏。
+    static ULONGLONG lastApplyTick = 0;
+    const ULONGLONG nowTick = GetTickCount64();
+    if (lastApplyTick != 0 && nowTick - lastApplyTick < 350) {
+        ResolutionLog("[resolution] drop %dx%d (too fast, %llu ms)\n", width, height,
+                      nowTick - lastApplyTick);
+        return true;
+    }
+    lastApplyTick = nowTick;
+    const int previousWidth = gWindowWidth;
+    const int previousHeight = gWindowHeight;
+    gWindowWidth = width;
+    gWindowHeight = height;
+    SaveResolutionPreference(width, height);
+    ui::ReapplyWindowLayout(session);
+    world::CenterBattleLayoutToWindow(session);
+    const auto window = reinterpret_cast<HWND>(gLegacyWindow);
+    if (window != nullptr) {
+        const RECT rect = SessionOuterRect(WindowDpi(window));
+        SetWindowPos(window, HWND_NOTOPMOST, gStartX, gStartY,
+                     rect.right - rect.left, rect.bottom - rect.top,
+                     SWP_FRAMECHANGED | SWP_NOZORDER);
+        // 换成新客户区后重新把可见边框对齐到启动坐标。
+        AlignVisibleFrameTo(window, gStartX, gStartY);
+    }
+    render::RebuildRenderer_466B80(session);
+    // lua 侧（右边栏/高级功能按钮/拓展栏/各项功能面板）的 x 是创建时按 CONST.Screen.Width 算一次的，
+    // 切换分辨率后没人叫它们重算，右贴边的窗体就停在旧右边界上。这里把「右边缘原本贴着旧右边界」
+    // 的脚本窗体统一平移到新右边界，再让下面的场景事件把其余布局跑一遍。
+    {
+        const int delta = width - previousWidth;
+        auto& extension = session.UiFrame().extension;
+        for (auto& entry : extension.windows) {
+            if (!entry) continue;
+            auto& scriptWindow = entry->window;
+            if ((scriptWindow.state & cg::ui::component_detail::WIN_STATE_CLOSE) != 0 || scriptWindow.scriptHidden) continue;
+            if (scriptWindow.width <= 0) continue;
+            const int right = scriptWindow.x + scriptWindow.width;
+            if (right < previousWidth - 2 || right > previousWidth + 2) continue;
+            scriptWindow.x += delta;
+            ResolutionLog("[resolution] dock-right window id=%d x=%d right=%d\n",
+                          scriptWindow.id, scriptWindow.x, scriptWindow.x + scriptWindow.width);
+        }
+    }
+    // 浮窗吸附要等游戏窗尺寸落定后再算，否则仍按旧窗宽贴边。
+    RelayoutPanelWindow();
+    RelayoutExternalChatWindow();
+    RelayoutAssistantWindow();
+    // 让 Lua UI 重新按新客户区摆窗：立刻直发一次场景状态事件（不等下一帧的脏标记比较），
+    // 拓展栏（高级功能）这类 x = CONST.Screen.Width - N 的窗口就会重算位置。
+    auto& worldScene = session.WorldScene();
+    script::LuaProcessWinMgrSceneStateChanged(session, worldScene.sceneType, worldScene.sceneState);
+    session.UiFrame().lastScene = worldScene.sceneType;
+    session.UiFrame().lastSceneState = worldScene.sceneState;
+    ResolutionLog("[resolution] %dx%d -> %dx%d scene=%d state=%d panel=%d\n",
+                  previousWidth, previousHeight, width, height,
+                  worldScene.sceneType, worldScene.sceneState,
+                  PanelWindowVisible() ? 1 : 0);
+    return true;
+}
+
 // 原465A30：改变系统桌面背景色；原颜色由启动链保存，ShutdownClient_457A40末尾恢复。
 int SetWindowedDesktopColor()
 {
@@ -141,6 +303,22 @@ int InitializeWindow(session::ClientSession& session)
     // 首次创建窗口时应用已解析的尺寸，重建窗口复用布局。
     static bool layoutInitialized = false;
     if (!layoutInitialized) {
+        // 登录器/命令行显式给了 /width:/height: 就以它为准并把选择记下来；
+        // 没给才回落到上次在游戏内「绘图设定」里选的分辨率。
+        const bool fromCommandLine = std::wcsstr(gCommandLine.c_str(), L"/width:") != nullptr
+            || std::wcsstr(gCommandLine.c_str(), L"/w:") != nullptr
+            || std::wcsstr(gCommandLine.c_str(), L"/height:") != nullptr
+            || std::wcsstr(gCommandLine.c_str(), L"/h:") != nullptr;
+        int savedWidth = 0;
+        int savedHeight = 0;
+        if (fromCommandLine) {
+            SaveResolutionPreference(gWindowWidth, gWindowHeight);
+        } else if (LoadResolutionPreference(savedWidth, savedHeight)) {
+            gWindowWidth = savedWidth;
+            gWindowHeight = savedHeight;
+        }
+        ResolutionLog("[resolution] start %dx%d fromCommandLine=%d\n",
+                      gWindowWidth, gWindowHeight, fromCommandLine ? 1 : 0);
         ui::InitializeWindowLayout(session);
         layoutInitialized = true;
     }
@@ -185,6 +363,12 @@ int InitializeWindow(session::ClientSession& session)
 // 原 0x466D50；移除并派发整个队列，遇到 WM_QUIT 立即返回零。
 int PumpWindowMessages()
 {
+    // 绘图设定里的分辨率切换在这里落地：绘制回调只登记请求。
+    if (gPendingResolutionWidth != 0) {
+        if (auto* const session = session::GetClientHost().CurrentSession()) {
+            static_cast<void>(ApplyRequestedResolution(*session));
+        }
+    }
     MSG message;
     while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
         if (message.message == WM_QUIT) {

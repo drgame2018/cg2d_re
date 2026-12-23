@@ -3,11 +3,53 @@
 #include "cg/scene/login/LoginRequest.hpp"
 #include "../../scene/login/LoginSavedState.hpp"
 #include "cg/render/GraphicPendingQueue.hpp"
+#include "cg/render/PngImage.hpp"
+#include "cg/render/TextPendingQueue.hpp"
 #include "../WindowRuntimeInternal.hpp"
 #include "../../world/WorldUpdateDependencies.hpp"
 #include <algorithm>
+#include <cstdio>
+
+// 分辨率三档与切换请求由 platform 侧实现（WindowLifecycle.cpp）。
+namespace cg::platform {
+int CurrentGameResolutionIndex();
+void RequestGameResolution(int width, int height);
+}
+
+// 系统设定侧栏底图（音乐/绘图）已编译进 exe，见 PanelArtData.inc。
+#include "PanelArtData.inc"
 
 namespace cg::ui {
+
+namespace {
+
+// 内嵌底图首次绘制时释放到 images\，由既有 PNG 覆盖管线读取；
+// 已存在同名文件则不覆盖，方便仍然手工换图。
+void EnsureEmbeddedPanelArt()
+{
+    static bool done = false;
+    if (done) return;
+    done = true;
+    struct Entry {
+        const wchar_t* path;
+        const unsigned char* data;
+        unsigned int size;
+    };
+    const Entry entries[] = {
+        {L"images\\panel_music.png", kPanelArtMusicPng, kPanelArtMusicPngSize},
+        {L"images\\panel_drawing.png", kPanelArtDrawingPng, kPanelArtDrawingPngSize},
+    };
+    for (const Entry& entry : entries) {
+        if (::GetFileAttributesW(entry.path) != INVALID_FILE_ATTRIBUTES) continue;
+        ::CreateDirectoryW(L"images", nullptr);
+        std::FILE* stream = nullptr;
+        if (::_wfopen_s(&stream, entry.path, L"wb") != 0 || stream == nullptr) continue;
+        std::fwrite(entry.data, 1, entry.size, stream);
+        std::fclose(stream);
+    }
+}
+
+} // namespace
 
 // 固定元素ID；创建与业务查找使用同一枚举，0保留给自动分配。
 enum class WindowSettingsElementId : ElementId {
@@ -49,6 +91,10 @@ enum class WindowSettingsElementId : ElementId {
     LabelNpcNames,
     ToggleOtherNames,
     LabelOtherNames,
+    LabelResolution,
+    LabelResolutionValue,
+    ResolutionPrev,
+    ResolutionNext,
 };
 
 namespace detail {
@@ -103,6 +149,9 @@ static std::int32_t WindowSettings_ButtonAudioPanel(WindowInstance& callbackWind
 
 // 原函数：0x00494370。
 static std::int32_t WindowSettings_ButtonDisplayPanel(WindowInstance& callbackWindow, ElementId elementId, std::int32_t state); // 显示侧栏，展开后保留元素21载荷别名。
+
+// 分辨率左右箭头：三档 640x480 / 800x600 / 960x720 实时切换。
+static std::int32_t WindowSettings_StepResolution(WindowInstance& callbackWindow, ElementId elementId, std::int32_t state);
 
 // 原函数：0x00493E50。
 static std::int32_t WindowSettings_ButtonClose(WindowInstance& callbackWindow, ElementId elementId, std::int32_t state); // 设置窗关闭标记，无直接音效。
@@ -193,11 +242,16 @@ static WindowGraphicData gWindowGraphic5687B0 {0x3B8D0, 0, 0, 0, 79, 0xFFFFFFFFu
 static WindowGraphicData gWindowGraphic5687C8 {0x3B8DA, 0, 0, 0, 128, 0xFFFFFFFFu}; // 原全局：0x005687C8。
 
 static WindowGraphicData gWindowGraphic5687E0 {0x3B8EE, 0, 0, 0, kTallPanelHeight, 0xFFFFFFFFu}; // 原全局：0x005687E0。
-static WindowGraphicData gWindowGraphic5687F8 {0x3B8F8, 0, 0, 0, kTallPanelHeight, 0xFFFFFFFFu}; // 绘图设定底图 243960，按侧栏展开宽度裁剪。
+static WindowGraphicData gWindowGraphic5687F8 {0x3B8F8, 0, 0, 0, kTallPanelHeight, 0xFFFFFFFFu}; // 绘图设定底图 243960。曾试 0x3B8EE（音乐设定），因其自带「背景音量设定」等文字而回退。
 
 static WindowTextPrototype gLabelPlayerNames{{12|0x80, 12}, L"玩家名称"};
 static WindowTextPrototype gLabelNpcNames{{12|0x80, 12}, L"NPC名称"};
 static WindowTextPrototype gLabelOtherNames{{12|0x80, 12}, L"其他名称"};
+// 参考图绘图设定栏最后一行：分辨率标题 + 数值，左右各一个箭头按钮。
+static WindowTextPrototype gLabelResolution{{12|0x80, 12}, L"分辨率"};
+static WindowTextPrototype gLabelResolutionValue{{12|0x80, 12}, L"800x600"};
+static WindowGraphicData gWindowGraphicResolutionPrev {0x3B556, 0, 0, 0, 0, 0xFFFFFFFFu};
+static WindowGraphicData gWindowGraphicResolutionNext {0x3B559, 0, 0, 0, 0, 0xFFFFFFFFu};
 
 static WindowGraphicData gWindowGraphic568810 {0x3B8D1, 0, 0, 0, 0, 0xFFFFFFFFu}; // 原全局：0x00568810。
 
@@ -265,22 +319,27 @@ static WindowElementPrototype gWindowElements5689C8[] { // 原全局：0x005689C
     {WindowElementType_Graphic, -88, 141, 63, 18, 1, {.graphic = &gWindowGraphic5688A0}, &WindowSettings_ToggleChannels, -1, static_cast<ElementId>(WindowSettingsElementId::ToggleChannels)},
     {WindowElementType_Graphic, -88, 185, 63, 18, 1, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleAudioFlag, -1, static_cast<ElementId>(WindowSettingsElementId::ToggleAudioFlag)},
     {WindowElementType_Graphic, -45, 25, 44, 18, 1, {.graphic = &gWindowGraphic5688B8}, &WindowSettings_ToggleScanlines, -1, static_cast<ElementId>(WindowSettingsElementId::ToggleScanlines)},
-    {WindowElementType_Graphic, 0, 72, 22, 19, 0, {.graphic = &gWindowGraphic568930}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton)},
-    {WindowElementType_Graphic, -120, 72, 22, 19, 1, {.graphic = &gWindowGraphic568948}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_24)},
-    {WindowElementType_Graphic, -89, 72, 22, 19, 1, {.graphic = &gWindowGraphic568960}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_25)},
-    {WindowElementType_Graphic, -58, 72, 22, 19, 1, {.graphic = &gWindowGraphic568978}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_26)},
-    {WindowElementType_Graphic, -27, 72, 22, 19, 1, {.graphic = &gWindowGraphic568990}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_27)},
+    // 五张渲染模式图共用同一槽位，逐帧只显示当前模式那张；槽位居中于「非同步」按钮列并上移到「扫瞄模式」同行。
+    {WindowElementType_Graphic, -34, 49, 22, 19, 0, {.graphic = &gWindowGraphic568930}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton)},
+    {WindowElementType_Graphic, -34, 49, 22, 19, 1, {.graphic = &gWindowGraphic568948}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_24)},
+    {WindowElementType_Graphic, -34, 49, 22, 19, 1, {.graphic = &gWindowGraphic568960}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_25)},
+    {WindowElementType_Graphic, -34, 49, 22, 19, 1, {.graphic = &gWindowGraphic568978}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_26)},
+    {WindowElementType_Graphic, -34, 49, 22, 19, 1, {.graphic = &gWindowGraphic568990}, &WindowSettings_DrawRenderModeButton, -1, static_cast<ElementId>(WindowSettingsElementId::DrawRenderModeButton_27)},
     {WindowElementType_Graphic, -130, 10, 150, 79, 1, {.graphic = &gWindowGraphic5687B0}, &WindowElement_HandleSideArea, -1, static_cast<ElementId>(WindowSettingsElementId::HandleSideArea)},
     {WindowElementType_Graphic, -130, 10, 150, 128, 1, {.graphic = &gWindowGraphic5687C8}, &WindowElement_HandleSideArea, -1, static_cast<ElementId>(WindowSettingsElementId::HandleSideArea_29)},
     {WindowElementType_Graphic, -130, 10, kTallPanelWidth, kTallPanelHeight, 1, {.graphic = &gWindowGraphic5687E0}, &WindowElement_HandleSideArea, -1, static_cast<ElementId>(WindowSettingsElementId::HandleSideArea_30)},
     {WindowElementType_Graphic, -130, 10, kTallPanelWidth, kTallPanelHeight, 1, {.graphic = &gWindowGraphic5687F8}, &WindowElement_HandleSideArea, -1, static_cast<ElementId>(WindowSettingsElementId::HandleSideArea_31)},
     {WindowElementType_EventArea, 209, 7, 18, 78, 1, {.unusedValue = 0}, &WindowElement_HandleSideArea, -1, static_cast<ElementId>(WindowSettingsElementId::HandleSideArea_32)},
-    {WindowElementType_Graphic, -66, 99, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::TogglePlayerNames)},
-    {WindowElementType_Graphic, -66, 123, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::ToggleNpcNames)},
-    {WindowElementType_Text, -116, 102, 0, 0, 0, {.text = &gLabelPlayerNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelPlayerNames)},
-    {WindowElementType_Text, -116, 126, 0, 0, 0, {.text = &gLabelNpcNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelNpcNames)},
-    {WindowElementType_Graphic, -66, 147, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::ToggleOtherNames)},
-    {WindowElementType_Text, -116, 150, 0, 0, 0, {.text = &gLabelOtherNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelOtherNames)},
+    {WindowElementType_Graphic, -66, 76, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::TogglePlayerNames)},
+    {WindowElementType_Graphic, -66, 102, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::ToggleNpcNames)},
+    {WindowElementType_Text, -116, 79, 0, 0, 0, {.text = &gLabelPlayerNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelPlayerNames)},
+    {WindowElementType_Text, -116, 105, 0, 0, 0, {.text = &gLabelNpcNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelNpcNames)},
+    {WindowElementType_Graphic, -66, 128, 63, 18, 0, {.graphic = &gWindowGraphic568918}, &WindowSettings_ToggleMapNames, 21, static_cast<ElementId>(WindowSettingsElementId::ToggleOtherNames)},
+    {WindowElementType_Text, -116, 131, 0, 0, 0, {.text = &gLabelOtherNames}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelOtherNames)},
+    {WindowElementType_Text, -116, 157, 0, 0, 0, {.text = &gLabelResolution}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelResolution)},
+    {WindowElementType_Graphic, -116, 176, 18, 18, 0, {.graphic = &gWindowGraphicResolutionPrev}, &WindowSettings_StepResolution, 21, static_cast<ElementId>(WindowSettingsElementId::ResolutionPrev)},
+    {WindowElementType_Text, -94, 179, 0, 0, 0, {.text = &gLabelResolutionValue}, &WindowElement_NoOp, 21, static_cast<ElementId>(WindowSettingsElementId::LabelResolutionValue)},
+    {WindowElementType_Graphic, -12, 176, 18, 18, 0, {.graphic = &gWindowGraphicResolutionNext}, &WindowSettings_StepResolution, 21, static_cast<ElementId>(WindowSettingsElementId::ResolutionNext)},
 };
 
 // 原型：窗口24；原全局：0x0054E660。
@@ -401,7 +460,9 @@ static void WindowSettings_RefreshDisplayPanel(WindowInstance& callbackWindow, c
     for (auto id : {WindowSettingsElementId::ToggleScanlines, WindowSettingsElementId::TogglePlayerNames,
                     WindowSettingsElementId::ToggleNpcNames, WindowSettingsElementId::LabelPlayerNames,
                     WindowSettingsElementId::LabelNpcNames, WindowSettingsElementId::ToggleOtherNames,
-                    WindowSettingsElementId::LabelOtherNames}) {
+                    WindowSettingsElementId::LabelOtherNames, WindowSettingsElementId::LabelResolution,
+                    WindowSettingsElementId::LabelResolutionValue, WindowSettingsElementId::ResolutionPrev,
+                    WindowSettingsElementId::ResolutionNext}) {
         if (auto* element = callbackWindow.FindElementById(id)) element->visible = expanded;
     }
     const auto mode = std::bit_cast<std::int8_t>(platform::gSupportedRenderMode);
@@ -468,6 +529,81 @@ static std::int32_t WindowSettings_Draw(WindowInstance& callbackWindow, const st
         }
     }
     WindowRuntime_DrawCurrent(callbackWindow);
+    // 外部 PNG 覆盖侧栏底图：exe 内置一份（首次运行自动释放到 images\），
+    // 手工替换同路径文件即可覆盖，不必再改 2GB 的 Graphic_66.bin。
+    EnsureEmbeddedPanelArt();
+    const wchar_t* const panelOverlay = panel == 2 ? L"images\\panel_music.png"
+        : panel == 3 ? L"images\\panel_drawing.png" : nullptr;
+    bool overlayActive = false;
+    if (panelOverlay != nullptr && GetFileAttributesW(panelOverlay) != INVALID_FILE_ATTRIBUTES) {
+        auto* const artElement = callbackWindow.FindElementById(panel == 2
+            ? WindowSettingsElementId::HandleSideArea_30
+            : WindowSettingsElementId::HandleSideArea_31);
+        if (artElement != nullptr && artElement->visible == 1 && artElement->data.graphic != nullptr) {
+            const std::int32_t panelX = callbackWindow.x + artElement->x;
+            const std::int32_t panelY = callbackWindow.y + artElement->y;
+            if (render::DrawPngImage(panelOverlay, nullptr, panelX, panelY,
+                    kTallPanelWidth, kTallPanelHeight, 0xFFFFFFFFu, 0xDE) >= 0) {
+                // 原生底图让位，否则会盖住外部 PNG。
+                artElement->data.graphic->imageNo = 0;
+                overlayActive = true;
+            }
+        }
+    }
+    // 绘图设定侧栏：H 盘这套画集的 243960 只画到「扫瞄模式」下面一点，
+    // 下面三行名称与分辨率直接压在游戏画面上。参考图整块是米色底板，
+    // 故先按底图同色 (#D9CFAD) 补一块内衬，让整栏 150x203 连成一体。
+    if (panel == 3) {
+        static constexpr wchar_t kResolutionTexts[3][9] {L"640x480", L"800x600", L"960x720"};
+        const std::int32_t resolutionIndex = cg::platform::CurrentGameResolutionIndex();
+        const wchar_t* const resolutionText = kResolutionTexts[resolutionIndex < 0 ? 1 : resolutionIndex];
+        gLabelResolutionValue.text = resolutionText;
+        // 箭头跨度：左箭头贴名称列左边缘，右箭头右边缘与「其他名称」那行的开关右边缘对齐；
+        // 分辨率标题与数值都按这两个箭头的中线居中，所以换行距也不用改这里。
+        const std::int32_t panelLeft = settingsPanel.offset + 16;
+        const std::int32_t prevX = panelLeft + 14;
+        std::int32_t nextX = panelLeft + kTallPanelWidth - 14 - 18;
+        if (const auto* const otherToggle = callbackWindow.FindElementById(WindowSettingsElementId::ToggleOtherNames)) {
+            nextX = otherToggle->x + otherToggle->width - 18;
+        }
+        const std::int32_t arrowsCenter = (prevX + nextX + 18) / 2;
+        if (auto* const titleElement = callbackWindow.FindElementById(WindowSettingsElementId::LabelResolution)) {
+            const std::int32_t titleWidth = render::MeasureColoredText(L"分辨率",
+                std::bit_cast<std::int8_t>(gLabelResolution.style.font));
+            titleElement->x = static_cast<std::int32_t>(arrowsCenter - titleWidth / 2);
+        }
+        if (auto* const prevElement = callbackWindow.FindElementById(WindowSettingsElementId::ResolutionPrev)) {
+            prevElement->x = prevX;
+        }
+        if (auto* const nextElement = callbackWindow.FindElementById(WindowSettingsElementId::ResolutionNext)) {
+            nextElement->x = nextX;
+        }
+        // 实例元素是创建时从原型拷下来的，改原型对已打开的窗口无效，必须改实例自己那份。
+        if (auto* const valueElement = callbackWindow.FindElementById(WindowSettingsElementId::LabelResolutionValue)) {
+            if (valueElement->data.text != nullptr) {
+                valueElement->data.text->text = resolutionText;
+            }
+            const std::int32_t valueWidth = render::MeasureColoredText(resolutionText,
+                std::bit_cast<std::int8_t>(gLabelResolutionValue.style.font));
+            valueElement->x = static_cast<std::int32_t>(arrowsCenter - valueWidth / 2);
+        }
+        // 243960 只画到「扫瞄模式」下面一点，下面三行名称与分辨率会压在游戏画面上，
+        // 所以按底图同色 (#D9CFAD) 补一块 138x191 的内衬把整栏连成一体。
+        const std::int32_t left = settingsPanel.offset + 16;
+        if (!overlayActive && left < -8) {
+            render::DrawRectangle(static_cast<std::int16_t>(callbackWindow.x + left + 6),
+                                  static_cast<std::int16_t>(callbackWindow.y + 10 + 6),
+                                  static_cast<std::int16_t>(kTallPanelWidth - 12),
+                                  static_cast<std::int16_t>(kTallPanelHeight - 12),
+                                  0xDF, 0xFFD9CFADu);
+        }
+        // 「其他名称」行下面补一条点线，样式照抄底图里「扫瞄模式」下方那条：1px 点、间隔 2px。
+        for (std::int32_t dotX = settingsPanel.offset + 27; dotX <= settingsPanel.offset + 137; dotX += 2) {
+            render::DrawRectangle(static_cast<std::int16_t>(callbackWindow.x + dotX),
+                                  static_cast<std::int16_t>(callbackWindow.y + 148),
+                                  1, 1, 0xE0, 0xFFFFFFFFu);
+        }
+    }
     return 1;
 }
 
@@ -688,6 +824,25 @@ static std::int32_t WindowSettings_ButtonDisplayPanel(WindowInstance& callbackWi
         }
     }
     return consumed;
+}
+
+// 分辨率左右箭头：按 640x480 → 800x600 → 960x720 循环，实际切换在 platform 主循环执行。
+static std::int32_t WindowSettings_StepResolution(WindowInstance& callbackWindow, const ElementId elementId, const std::int32_t state)
+{
+    if ((state & MouseFlag_Hover) != 0) {
+        callbackWindow.ownerSession->UiFrame().hoverText = L"切换游戏分辨率。";
+    }
+    if ((state & MouseFlag_LDownEvent) != 0) {
+        static constexpr std::int32_t kResolutions[3][2] {{640, 480}, {800, 600}, {960, 720}};
+        const std::int32_t current = cg::platform::CurrentGameResolutionIndex();
+        const std::int32_t base = current < 0 ? 0 : current;
+        const std::int32_t forward = elementId == static_cast<ElementId>(WindowSettingsElementId::ResolutionNext) ? 1 : 0;
+        const std::int32_t next = forward != 0 ? (base + 1) % 3 : (base + 2) % 3;
+        cg::platform::RequestGameResolution(kResolutions[next][0], kResolutions[next][1]);
+        static_cast<void>(audio::PlaySe_52C450(*callbackWindow.ownerSession, 51, 320));
+        return 1;
+    }
+    return 0;
 }
 
 // 原函数：0x00493E50。
