@@ -2256,11 +2256,16 @@ void LuaProcessWinMgrSceneStateChanged(session::ClientSession& session, int scen
         int top = lua_gettop(L);
         lua_rawgeti(L, LUA_REGISTRYINDEX, event->callbackRef);
         if (lua_isfunction(L, -1)) {
+            lua_Debug debug {};
+            lua_pushvalue(L, -1);   // ">S" 会弹掉被查的函数，先复制一份再查
+            const bool haveSource = lua_getinfo(L, ">S", &debug) != 0;
             lua_pushinteger(L, sceneType);
             lua_pushinteger(L, sceneState);
             Push(L, sessionId);
             if (lua_pcall(L, 3, 0, 0) != 0) {
-                LuaUiTrace("[scene] callback error: %s\n", lua_tostring(L, -1));
+                LuaUiTrace("[scene] callback error idx=%zu src=%s line=%d: %s\n", i,
+                           haveSource ? debug.short_src : "?", haveSource ? debug.linedefined : -1,
+                           lua_tostring(L, -1) != nullptr ? lua_tostring(L, -1) : "(nil)");
                 m_log_iw(L"[LUA] call lua WinMgr.OnSceneStateChanged error: %hs\n", lua_tostring(L, -1));
             } else {
                 ++invoked;
@@ -3038,6 +3043,10 @@ void LuaReceivePacket(cg::network::CgConnection& networkConnection, const char* 
     for (auto& value : values) pointers.push_back(value.data());
     pointers.push_back(nullptr);
     const std::string packetHeader(header);
+    if (packetHeader == "sidebar" || packetHeader == "CUSTOMXB" || packetHeader == "RCmenu") {
+        LuaUiTrace("[recv] header=%s active=%d subscribes=%zu args=%zu\n", packetHeader.c_str(),
+                   networkConnection.Active() ? 1 : 0, options.size(), values.size());
+    }
     for (const auto& option : options) {
         if (connection != networkConnection.Id() || !networkConnection.Active()) break;
         if (option.header == packetHeader) {
