@@ -34,6 +34,12 @@
 namespace cg::ui {
 void ReapplyWindowLayout(session::ClientSession& session);
 }
+// 角色布局存档 WinSaveDate 的读写（实现在 ui/WindowRuntime.cpp 的 cg::ui::detail 里）。
+// 布局按 <宽>x<高> 分目录存，切换分辨率必须换目录，否则坐标会串档。
+namespace cg::ui::detail {
+std::int32_t WindowRuntime_SaveSettings(session::ClientSession& session);
+void WindowRuntime_RetargetSettingsToResolution(session::ClientSession& session, int width, int height);
+}
 
 // 直接派发场景状态事件（实现在 script/LuaUI.cpp），让 Lua 窗口按新客户区重算位置。
 namespace cg::script {
@@ -239,6 +245,9 @@ static bool ApplyRequestedResolution(session::ClientSession& session)
     lastApplyTick = nowTick;
     const int previousWidth = gWindowWidth;
     const int previousHeight = gWindowHeight;
+    // 先把旧尺寸的布局按旧目录落盘，再换尺寸；否则客户端仍按旧路径保存，
+    // 新尺寸的坐标会被写进旧尺寸的 WinSaveDate，下次按旧尺寸启动时窗口全错位。
+    static_cast<void>(ui::detail::WindowRuntime_SaveSettings(session));
     gWindowWidth = width;
     gWindowHeight = height;
     SaveResolutionPreference(width, height);
@@ -280,6 +289,12 @@ static bool ApplyRequestedResolution(session::ClientSession& session)
     // 拓展栏（高级功能）这类 x = CONST.Screen.Width - N 的窗口就会重算位置。
     // 注意不要手写 UiFrame().lastScene/lastSceneState：那两个字段归 Lua 场景状态机所有，
     // 从外面改写会让之后的登出/重登被判成「场景没变」，部分窗体重登后不再摆位甚至不显示。
+    // 布局存档改挂到新尺寸目录：这一档存过就按它还原原生窗口，没存过就保留上面的默认重排。
+    ui::detail::WindowRuntime_RetargetSettingsToResolution(session, width, height);
+    // 原生窗口落点可能被上面的还原改过，浮窗吸附再算一次。
+    RelayoutPanelWindow();
+    RelayoutExternalChatWindow();
+    RelayoutAssistantWindow();
     auto& worldScene = session.WorldScene();
     script::LuaProcessWinMgrSceneStateChanged(session, worldScene.sceneType, worldScene.sceneState);
     ResolutionLog("[resolution] %dx%d -> %dx%d scene=%d state=%d panel=%d\n",

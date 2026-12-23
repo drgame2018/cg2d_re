@@ -3476,6 +3476,26 @@ static void WindowRuntime_InitializeLogin(session::ClientSession& session)
     business.bankCurrentPage = 0; // G07：与原银行入口同一生命周期，金额组仍独立。
 }
 
+// 分辨率切换专用：角色布局存档是按 <宽>x<高> 分目录存的（见上面的 InitializeLogin），
+// 换尺寸必须把 savedSettingsPath 一起改挂到新目录，并在这一档存过布局时把它还原；
+// 否则切换后的坐标会被写回旧尺寸目录，下次按旧尺寸启动就整屏窗口错位（底栏/右上角图标串出画面）。
+void WindowRuntime_RetargetSettingsToResolution(session::ClientSession& session, const int width, const int height)
+{
+    const auto& request = session.Connection().LoginRequests();
+    const auto& character = request.characters[static_cast<std::size_t>(request.selectedCharacterIndex)];
+    const auto accountKey = login::detail::EncodeSavedAccountName(request.account);
+    auto& path = session.UiFrame().native.savedSettingsPath;
+    path = accountKey.empty() ? std::wstring {}
+        : std::format(L"{}\\layout\\{}\\g{}_s{}_r{}\\{}x{}\\WinSaveDate", platform::gDataPath,
+            accountKey, request.selectedLoginServerGroup, request.selectedServerIndex,
+            character.registNumber, width, height);
+    if (path.empty()) return;
+    // 这一档还没有存档时不要走 LoadSettings：它会退回 data\WinSaveDate 并按“未还原坐标”处理，
+    // 该尺寸就用上面 ReapplyWindowLayout 排好的默认坐标。
+    if (::GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    static_cast<void>(WindowRuntime_LoadSettings(session));
+}
+
 // 原函数：0x00477490。
 WindowInstance* WindowRuntime_FindById(session::ClientSession& session, const std::int32_t id)
 {
