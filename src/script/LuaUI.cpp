@@ -2067,6 +2067,10 @@ LuaFunction(WinMgr_newWindow) {
     if (existing) {
         auto view = LuaWindow(existing->window, L);
         auto* window = &view;
+        // 复用同一 id 的实例时必须清掉关闭标记：lua 侧登出前调过 :Close()，
+        // 而那一帧之后 UI 循环停摆（停在服务器选择界面），实例没被 PrepareWindowFrame 摘除，
+        // 重登后 newWindow 命中它就只是改坐标，窗口永远处于关闭态 → 按钮不再显示。
+        window->window.state &= ~static_cast<std::uint32_t>(WIN_STATE_CLOSE);
         LuaApplyExistingWindowParam(L, 1, window);
         window->window.state |= WIN_STATE_FOCUS;
         lua_pushinteger(L, 1);
