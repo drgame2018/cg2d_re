@@ -39,6 +39,9 @@ bool gRestoreRequested = false;
 Layout gRestoreLayout = Layout::Both;
 int gPaintCount = 0;   // 取证：WM_PAINT 次数
 int gEraseCount = 0;   // 取证：WM_ERASEBKGND 次数
+// 面板当前是否处于显示态：WM_SHOWWINDOW 维护。用来在 WM_DESTROY 时判断
+// 「销毁前是开着还是关着」，避免面板被连带销毁后重登不再自动开出来。
+bool gPanelShown = false;
 
 int Scale(const int value) noexcept
 {
@@ -74,6 +77,34 @@ void PanelDiag(const wchar_t* const tag) noexcept
     append(L"assist", AssistantWindowNativeHandle());
     append(L"chat", ExternalChatWindowNativeHandle());
     length += wsprintfW(line + length, L"\r\n");
+    DWORD written = 0;
+    static_cast<void>(WriteFile(file, line, static_cast<DWORD>(length * sizeof(wchar_t)), &written, nullptr));
+    CloseHandle(file);
+}
+
+// 面板生命周期取证：创建/显示/隐藏/销毁/恢复各记一行到 panel_life.log，
+// 带时间戳和当时的游戏窗矩形，用来定位「登出再进入面板不出现」。
+void PanelLife(const wchar_t* const tag, const long a = 0, const long b = 0) noexcept
+{
+    const HANDLE file = CreateFileW(L"panel_life.log", FILE_APPEND_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME now {};
+    GetLocalTime(&now);
+    RECT window {};
+    RECT game {};
+    if (gPanel != nullptr && ::IsWindow(gPanel) != FALSE) GetWindowRect(gPanel, &window);
+    const HWND owner = reinterpret_cast<HWND>(gLegacyWindow);
+    if (owner != nullptr && ::IsWindow(owner) != FALSE) GetWindowRect(owner, &game);
+    wchar_t line[640] {};
+    const int length = wsprintfW(line,
+        L"[%02u:%02u:%02u.%03u] %s panel=%p win=(%ld,%ld)-(%ld,%ld) vis=%d shown=%d "
+        L"layout=%d restore=%d game=%p gam=(%ld,%ld)-(%ld,%ld) a=%ld b=%ld\r\n",
+        now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, tag,
+        static_cast<void*>(gPanel), window.left, window.top, window.right, window.bottom,
+        (gPanel != nullptr && ::IsWindowVisible(gPanel) != FALSE) ? 1 : 0,
+        gPanelShown ? 1 : 0, static_cast<int>(gLayout), gRestoreRequested ? 1 : 0,
+        static_cast<void*>(owner), game.left, game.top, game.right, game.bottom, a, b);
     DWORD written = 0;
     static_cast<void>(WriteFile(file, line, static_cast<DWORD>(length * sizeof(wchar_t)), &written, nullptr));
     CloseHandle(file);
@@ -231,6 +262,12 @@ LRESULT CALLBACK PanelProcedure(HWND window, UINT message, WPARAM wParam, LPARAM
         // 都可能被忽略，导致该收起的块一直盖在上面（曾把标题条整个压掉）。
         CreateAssistantWindowChild(window);
         CreateExternalChatWindowChild(window);
+        PanelLife(L"wm_create");
+        return 0;
+    }
+    case WM_SHOWWINDOW: {
+        gPanelShown = wParam != FALSE;
+        PanelLife(wParam != FALSE ? L"wm_show" : L"wm_hide", static_cast<long>(lParam));
         return 0;
     }
     case WM_SIZE:
@@ -337,11 +374,23 @@ LRESULT CALLBACK PanelProcedure(HWND window, UINT message, WPARAM wParam, LPARAM
         }
         break;
     case WM_CLOSE:
+        gPanelShown = false;
+        PanelLife(L"wm_close");
         ShowWindow(window, SW_HIDE);
         return 0;
-    case WM_DESTROY:
+    case WM_DESTROY: {
+        // 面板可能不是走 DestroyPanelWindow()，而是被窗口链连带销毁；
+        // 这时也要按「销毁前开着的排布」登记恢复请求，否则重登后面板不再自动出现。
+        const bool wasShown = gPanelShown;
+        PanelLife(L"wm_destroy", wasShown ? 1 : 0, static_cast<long>(gLayout));
+        if (wasShown) {
+            gRestoreRequested = true;
+            gRestoreLayout = gLayout;
+        }
+        gPanelShown = false;
         gPanel = nullptr;
         return 0;
+    }
     default:
         break;
     }
@@ -593,8 +642,10 @@ void DestroyPanelWindow() noexcept
     // 先记下「关之前面板是开着还是关着」，重登后按原样恢复。
     const bool wasVisible = PanelWindowVisible();
     const Layout previousLayout = gLayout;
+    PanelLife(L"destroy_panel", wasVisible ? 1 : 0, static_cast<long>(previousLayout));
     // 先拆子窗再销毁面板，避免子窗随父窗销毁时还持有面板句柄。
     gLayout = Layout::Both;   // 下次重建默认回到合并态
+    gPanelShown = false;
     DestroyExternalChatWindow();
     DestroyAssistantWindow();
     if (gPanel != nullptr) {
@@ -605,11 +656,13 @@ void DestroyPanelWindow() noexcept
         gRestoreRequested = true;
         gRestoreLayout = previousLayout;
     }
+    PanelLife(L"destroy_panel_done", gRestoreRequested ? 1 : 0, static_cast<long>(gRestoreLayout));
 }
 
 // 会话重建后把面板恢复成关之前的样子（原来关着就什么都不做）。
 void RestorePanelWindowIfRequested()
 {
+    PanelLife(L"restore_enter", gRestoreRequested ? 1 : 0, static_cast<long>(gRestoreLayout));
     if (!gRestoreRequested) return;
     gRestoreRequested = false;
     const Layout wanted = gRestoreLayout;
@@ -618,10 +671,12 @@ void RestorePanelWindowIfRequested()
         gLayout = wanted;
         ApplyLayout(wanted);
         ShowWindow(gPanel, SW_SHOW);
+        PanelLife(L"restore_existing", static_cast<long>(wanted));
         return;
     }
     gLayout = wanted;   // WM_CREATE 按这个排布
     CreatePanelWindow();
+    PanelLife(L"restore_created", static_cast<long>(wanted));
 }
 
 // 拆开合并面板：先把两个子窗摘回独立窗（样式/位置都还原），再销毁面板容器。
