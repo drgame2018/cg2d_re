@@ -4,6 +4,8 @@
 #include "WindowProcedureState.hpp"
 #include "SessionWindow.hpp"
 #include "StartupNative.hpp"
+#include "AssistantWindow.hpp"
+#include "ExternalChatWindow.hpp"
 #include "ClientShutdown.hpp"
 #include "cg/platform/LegacyCursor.hpp"
 #include "cg/platform/MainLoop.hpp"
@@ -33,6 +35,35 @@ static UINT WindowDpi(HWND window) noexcept
 {
     const UINT dpi = window != nullptr ? GetDpiForWindow(window) : GetDpiForSystem();
     return dpi != 0 ? dpi : USER_DEFAULT_SCREEN_DPI;
+}
+
+// 系统菜单里的工具项：本分支没有 F5 热键，两个外置窗都从这里开合。
+constexpr UINT kCommandAssistant = 0xE100;
+constexpr UINT kCommandChat = 0xE101;
+constexpr UINT kCommandHideGameChat = 0xE102;
+
+static void UpdateToolMenuChecks(HWND window) noexcept
+{
+    const HMENU menu = GetSystemMenu(window, FALSE);
+    if (menu == nullptr) return;
+    CheckMenuItem(menu, kCommandAssistant,
+        MF_BYCOMMAND | (AssistantWindowVisible() ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(menu, kCommandChat,
+        MF_BYCOMMAND | (ExternalChatWindowVisible() ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(menu, kCommandHideGameChat,
+        MF_BYCOMMAND | (ExternalChatSuppressesGameChat() ? MF_CHECKED : MF_UNCHECKED));
+}
+
+static void AppendToolMenu(HWND window)
+{
+    const HMENU menu = GetSystemMenu(window, FALSE);
+    if (menu == nullptr) return;
+    if (GetMenuState(menu, kCommandAssistant, MF_BYCOMMAND) != static_cast<UINT>(-1)) return;
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kCommandAssistant, L"瞬移内挂(&T)");
+    AppendMenuW(menu, MF_STRING, kCommandChat, L"游戏聊天(&C)");
+    AppendMenuW(menu, MF_STRING, kCommandHideGameChat, L"隐藏游戏内聊天(&H)");
+    UpdateToolMenuChecks(window);
 }
 
 static int Scale(const int value, const UINT dpi) noexcept
@@ -136,6 +167,7 @@ int InitializeWindow(session::ClientSession& session)
         gAppliedWindowDpi = dpi;
         const UINT actualDpi = GetDpiForWindow(created);
         if (actualDpi != 0 && actualDpi != dpi) ApplyWindowDpi(created, actualDpi, nullptr);
+        AppendToolMenu(created);
     }
 
     // 原 0x466B56 的公共尾部；已有窗口也必须再次 ShowWindow。
@@ -235,8 +267,28 @@ bool HandleSessionWindowMessage(HWND window, const UINT message, const WPARAM wP
     case WM_DPICHANGED:
         ApplyWindowDpi(window, LOWORD(wParam), reinterpret_cast<const RECT*>(lParam));
         return true;
-    case WM_SYSCOMMAND:
-        if ((wParam & 0xFFF0u) == SC_MAXIMIZE || (wParam & 0xFFF0u) == SC_SIZE) return true;
+    case WM_SYSCOMMAND: {
+        const UINT command = wParam & 0xFFF0u;
+        if (command == SC_MAXIMIZE || command == SC_SIZE) return true;
+        if (command == kCommandAssistant) {
+            ToggleAssistantWindow();
+            UpdateToolMenuChecks(window);
+            return true;
+        }
+        if (command == kCommandChat) {
+            ToggleExternalChatWindow();
+            UpdateToolMenuChecks(window);
+            return true;
+        }
+        if (command == kCommandHideGameChat) {
+            ToggleExternalGameChatHidden();
+            UpdateToolMenuChecks(window);
+            return true;
+        }
+        return false;
+    }
+    case WM_INITMENU:
+        UpdateToolMenuChecks(window);
         return false;
     case WM_NCDESTROY:
         ShutdownSessionWindow();

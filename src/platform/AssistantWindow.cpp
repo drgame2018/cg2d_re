@@ -1001,7 +1001,16 @@ void CreateAssistantWindow()
     if (owner != nullptr) {
         RECT game {};
         GetWindowRect(owner, &game);
-        x = game.right; // 贴紧游戏窗右缘。
+        // 贴紧游戏“画面”右缘：以客户区右边界为基准，再让窗口自身的左边框压到游戏边框上，
+        // 避免两层边框叠出十几像素的缝（旧版直接贴窗口外框，看上去是浮着的）。
+        RECT gameClient {};
+        POINT clientOrigin {0, 0};
+        if (GetClientRect(owner, &gameClient) != FALSE && ClientToScreen(owner, &clientOrigin) != FALSE
+            && gameClient.right > gameClient.left) {
+            x = clientOrigin.x + gameClient.right + frame.left;
+        } else {
+            x = game.right;
+        }
         y = game.top;
         MONITORINFO monitor {};
         monitor.cbSize = sizeof(monitor);
@@ -1069,7 +1078,15 @@ void RelayoutAssistantWindow()
     if (GetWindowRect(gWindow, &current) == FALSE) return;
     const int width = static_cast<int>(current.right - current.left);
     const int height = static_cast<int>(current.bottom - current.top);
-    int x = static_cast<int>(game.right); // 贴紧游戏窗右缘。
+    RECT frameMetrics {};
+    AdjustWindowRectExForDpi(&frameMetrics, WS_OVERLAPPEDWINDOW, FALSE, 0, useDpi);
+    int x = static_cast<int>(game.right); // 退路：贴游戏窗右外框。
+    RECT gameClient {};
+    POINT clientOrigin {0, 0};
+    if (GetClientRect(owner, &gameClient) != FALSE && ClientToScreen(owner, &clientOrigin) != FALSE
+        && gameClient.right > gameClient.left) {
+        x = clientOrigin.x + gameClient.right + frameMetrics.left; // 画面右缘对齐。
+    }
     int y = static_cast<int>(game.top);
     MONITORINFO monitor {};
     monitor.cbSize = sizeof(monitor);

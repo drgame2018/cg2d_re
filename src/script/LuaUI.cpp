@@ -12,6 +12,7 @@
 #include "../world/ChatHistory.hpp"
 #include "../world/WorldMapState.hpp"
 #include "../platform/AssistantWindow.hpp"
+#include "../platform/ExternalChatWindow.hpp"
 #include <filesystem>
 #include <cmath>
 #include <algorithm>
@@ -2784,7 +2785,9 @@ LuaFunction(WinMgr_onSidebarDialog) {
 }
 
 LuaFunction(WinMgr_toggleExternalChat) {
+    // 本分支：外置聊天窗独立成窗（贴内挂窗右侧），聊天记录/发送/颜色/隐藏游戏内聊天全部保留。
     (void)L;
+    platform::ToggleExternalChatWindow();
     return 0;
 }
 

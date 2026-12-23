@@ -2,6 +2,7 @@
 #include "cg/render/Font.hpp"
 #include "../WindowRuntimeInternal.hpp"
 #include "../../world/ChatHistory.hpp"
+#include "../../platform/ExternalChatWindow.hpp"
 
 namespace cg::ui {
 
@@ -785,7 +786,9 @@ static std::int32_t WindowCompactChat_Update(WindowInstance& callbackWindow, con
 // 原函数：0x004A82C0。
 static std::int32_t WindowChat_Draw(WindowInstance& callbackWindow, const std::int32_t)
 {
-    if (callbackWindow.ownerSession->UiFrame().inputState.chatPanelVisible != 0) {
+    // 外置聊天勾选“隐藏游戏内聊天”后，窗口35/57只保留消息生产，不再绘制。
+    if (callbackWindow.ownerSession->UiFrame().inputState.chatPanelVisible != 0
+        && !cg::platform::ExternalChatSuppressesGameChat()) {
         WindowRuntime_DrawCurrent(callbackWindow);
     }
     return 1;
