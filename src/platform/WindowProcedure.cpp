@@ -9,6 +9,9 @@
 #include "cg/session/ClientHost.hpp"
 #include "WindowProcedureState.hpp"
 #include "SessionWindow.hpp"
+#include "AssistantWindow.hpp"
+#include "ExternalChatWindow.hpp"
+#include "PanelWindow.hpp"
 
 #include "cg/input/Input.hpp"
 #include "cg/render/Palette.hpp"
@@ -363,6 +366,21 @@ LRESULT CALLBACK WindowProcedure(
 
     case WM_KEYDOWN:
         if (inputSession == nullptr) return 0;
+        // 外置窗召唤键：先于游戏输入消费；lParam bit30 置位表示自动重复，不重复切换。
+        if ((lParam32 & 0x40000000u) == 0) {
+            if (wParam32 == VK_F5) {
+                ToggleAssistantWindow();
+                return 0;
+            }
+            if (wParam32 == VK_F6) {
+                ToggleExternalChatWindow();
+                return 0;
+            }
+            if (wParam32 == VK_F7) {
+                TogglePanelWindow();
+                return 0;
+            }
+        }
         if (!RouteSessionKeyDown(wParam32, lParam32)) return 0;
         if ((wParam32 == 'V' && (::GetKeyState(VK_CONTROL) & 0x8000) != 0)
             || (wParam32 == VK_INSERT && (::GetKeyState(VK_SHIFT) & 0x8000) != 0)) {
