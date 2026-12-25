@@ -172,6 +172,9 @@ set(cg2d_re_startup_sources
     src/platform/StartupCommon.cpp
         src/platform/CommandOptions.cpp
     src/platform/WindowLifecycle.cpp
+    src/platform/AssistantWindow.cpp
+    src/platform/ExternalChatWindow.cpp
+    src/platform/PanelWindow.cpp
     src/platform/WindowProcedure.cpp
     src/platform/imeImpl.cpp
     src/platform/ClientShutdown.cpp
